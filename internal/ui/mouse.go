@@ -59,6 +59,9 @@ func (m *Model) routeMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	target, onTarget := m.clickTargetAt(msg)
 	switch {
 	case msg.Action == tea.MouseActionPress:
+		if !tea.MouseEvent(msg).IsWheel() {
+			m.rail.ForgetPress()
+		}
 		if m.repeatsOpeningClick(msg) {
 			target = clickTarget{}
 		}
