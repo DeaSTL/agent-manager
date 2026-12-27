@@ -89,7 +89,7 @@ type sendSessionArgs struct {
 
 type archiveSessionArgs struct {
 	SessionID string `json:"session_id" jsonschema:"session id returned by list_sessions"`
-	Archived  *bool  `json:"archived,omitempty" jsonschema:"true archives the session out of the active list, false restores it; defaults to true"`
+	Archived  *bool  `json:"archived,omitempty" jsonschema:"true stops the session and the terminals nested under it and archives them, false restores it and starts it again; defaults to true"`
 }
 
 type endSelfArgs struct {
@@ -564,10 +564,10 @@ func newServerWithMailbox(sessionID, version string, proactive bool, terminals t
 
 	addTool(server, noCaller, &mcp.Tool{
 		Name: "archive_session",
-		Description: "File a finished session out of the active list, or restore an archived one with archived false. " +
-			"Use it to keep the user's list readable once a session's work is done; the row and its last screen are kept, and a running pane keeps running. " +
-			"To archive yourself, call archive_self.",
-		Annotations: toolAnnotations(false, false, false),
+		Description: "Archive another session the way the user's archive key does: Agent Manager keeps its last screen, stops its agent and the terminals nested under it, and files the row out of the active list. " +
+			"Pass archived false to restore an archived session the way the restore key does, starting it again on the conversation it held. " +
+			"Archiving interrupts work in progress, so use it once a session's work is done. To archive yourself, call archive_self.",
+		Annotations: toolAnnotations(false, true, false),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args archiveSessionArgs) (*mcp.CallToolResult, sessioncmd.Session, error) {
 		archived := true
 		if args.Archived != nil {

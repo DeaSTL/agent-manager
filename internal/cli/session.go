@@ -126,7 +126,7 @@ func sessionSectionWith(open func(string) sessionCommands) section {
 			{name: "kill", usage: usageKill, about: "stop another agent's process, ending whatever it is doing; its row keeps the last screen", run: bind(open, runKill)},
 			{name: "delete", usage: usageDelete, about: "remove a finished session the way the delete key does, its terminals, worktree and am/ branch included; a worktree with work that exists nowhere else stays, and the notice says so", run: bind(open, runDelete)},
 			{name: "revive", usage: usageRevive, about: "bring a dead session back on its old row, resuming the conversation it held; an agent that quit inside a live pane comes back there", run: bind(open, runRevive)},
-			{name: "archive", usage: usageArchive, about: "file a finished session out of the active list, or restore it with --restore", run: bind(open, runArchive)},
+			{name: "archive", usage: usageArchive, about: "archive a session the way the archive key does, keeping its last screen and stopping it and its nested terminals; --restore brings it back the way the restore key does, resuming its conversation", run: bind(open, runArchive)},
 			{name: "move", usage: usageMove, about: "file a session under another existing group, the way the move key does; an empty group is the root, and a host::id moves it on that SSH connection", run: bind(func(configDir string) moveLayer { return moveLayer{open(configDir), storedHosts(configDir)} }, runMove)},
 			{name: "reorder", usage: usageReorder, about: "move a session or a group one row up or down among its siblings, or to a 0-based position, the way K and J do; the order persists", run: bind(open, runReorder)},
 			{name: "rename-session", usage: usageRenameSession, about: "rename an agent or a terminal the way the rename key does, its worktree branch included; only for a caller with no session here, such as a manager on another machine over SSH", run: bind(open, runRenameSession)},
@@ -417,7 +417,7 @@ func runRevive(out io.Writer, sessions sessionCommands, args []string, sessionID
 
 func runArchive(out io.Writer, sessions sessionCommands, args []string, sessionID string) error {
 	set := newFlagSet(usageArchive)
-	restore := set.Bool("restore", false, "put an archived session back on the active list")
+	restore := set.Bool("restore", false, "put an archived session back on the active list and start it again")
 	asJSON := jsonFlag(set)
 	operands, err := parseCommand(out, set, args, 1, 1)
 	if err != nil {

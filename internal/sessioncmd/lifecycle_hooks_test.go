@@ -144,7 +144,7 @@ func TestLifecycleHooksCoverReviveRestartArchiveRestoreDeleteAndAfterTurn(t *tes
 	}
 
 	rec.Reset()
-	if _, err := lifecycle.RestoreForHuman(ArchiveSelection{Sessions: []store.Session{sess}}, PaneSize{Width: 80, Height: 24}); err != nil {
+	if _, err := lifecycle.RestoreForHuman(ArchiveSelection{Sessions: []store.Session{sess}, Reason: lifecyclehook.ReasonUser}, PaneSize{Width: 80, Height: 24}); err != nil {
 		t.Fatal(err)
 	}
 	got = rec.Events()
@@ -167,8 +167,18 @@ func TestLifecycleHooksCoverReviveRestartArchiveRestoreDeleteAndAfterTurn(t *tes
 	if _, err := lifecycle.SetArchivedForSession(h.caller.ID, sess.ID, false, MCPVocabulary()); err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.Events(); len(got) != 1 || got[0].Name != lifecyclehook.EventSessionRestore || got[0].Reason != lifecyclehook.ReasonAgent {
+	got = rec.Events()
+	if len(got) < 2 || got[0].Name != lifecyclehook.EventSessionStart || got[0].Reason != lifecyclehook.ReasonRestore || got[len(got)-1].Name != lifecyclehook.EventSessionRestore || got[len(got)-1].Reason != lifecyclehook.ReasonAgent {
 		t.Fatalf("agent restore = %v", eventNames(got))
+	}
+
+	rec.Reset()
+	if _, err := lifecycle.SetArchivedForSession(h.caller.ID, sess.ID, true, MCPVocabulary()); err != nil {
+		t.Fatal(err)
+	}
+	got = rec.Events()
+	if len(got) != 3 || got[0].Name != lifecyclehook.EventSessionKill || got[0].Reason != lifecyclehook.ReasonArchive || got[1].Name != lifecyclehook.EventSessionState || got[2].Name != lifecyclehook.EventSessionArchive || got[2].Reason != lifecyclehook.ReasonAgent {
+		t.Fatalf("agent archive = %v", eventNames(got))
 	}
 
 	rec.Reset()

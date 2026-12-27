@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 	"github.com/YoanWai/agent-manager/internal/config"
 	"github.com/YoanWai/agent-manager/internal/keybind"
 	"github.com/YoanWai/agent-manager/internal/keybind/keybindtest"
-	"github.com/YoanWai/agent-manager/internal/sessioncmd"
+	"github.com/YoanWai/agent-manager/internal/mcpreg"
 	"github.com/YoanWai/agent-manager/internal/status"
 	"github.com/YoanWai/agent-manager/internal/store"
 	"github.com/YoanWai/agent-manager/internal/testfixture"
@@ -459,9 +460,7 @@ func TestLivePublicArchiveRestoresWithoutRelaunchBeforeKill(t *testing.T) {
 	testenv.Must(t, err)
 	pid, err := m.services.tmux.PanePID(sess.ID)
 	testenv.Must(t, err)
-	if _, err := m.services.lifecycle.SetArchivedForSession("", sess.ID, true, sessioncmd.Vocabulary{}); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, m.services.store.SetArchived(sess.ID, true))
 	m.rail.SetArchived(true)
 	m.applyCmd(t, m.refreshCmd())
 	m.selectSessionRow(t, sess.Name)
@@ -486,6 +485,36 @@ func TestLivePublicArchiveRestoresWithoutRelaunchBeforeKill(t *testing.T) {
 	}
 	if stored, err := m.services.store.Get(sess.ID); err != nil || stored.Archived || stored.Status != status.Dead {
 		t.Fatalf("Kill removed/restored wrong state: %+v %v", stored, err)
+	}
+}
+
+// The restore key starts a stopped session again, so an agent that started
+// without the agent-manager tools is reported the way a revive reports it.
+func TestRestoreKeyReportsAnAgentStartedWithoutTheTools(t *testing.T) {
+	m := buildModel(t)
+	timedOut := &mcpreg.TimeoutError{Tool: "slowmcp", Limit: time.Minute}
+	m.services.cfg.CLIs["slowmcp"] = config.CLI{
+		Command:       testfixture.Cat(),
+		DefaultStatus: status.Idle,
+		Adapter: config.Adapter{MCP: func(context.Context, string, string, string, map[string]string) (string, error) {
+			return "", timedOut
+		}},
+	}
+	sess := store.Session{ID: newID(), Name: "slow", Tool: "slowmcp", Cwd: t.TempDir(), Status: status.Dead, Archived: true}
+	testenv.Must(t, m.services.store.CreateSession(sess))
+	m.rail.SetArchived(true)
+	m.applyCmd(t, m.refreshCmd())
+	m.selectSessionRow(t, sess.Name)
+
+	_, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	m.applyCmd(t, cmd)
+	confirmYes(t, m)
+
+	if !m.services.tmux.Exists(sess.ID) {
+		t.Fatalf("restore did not start the session: %s", m.errBar.text)
+	}
+	if !strings.Contains(m.errBar.text, timedOut.Error()) {
+		t.Fatalf("status line = %q, want the registration timeout named", m.errBar.text)
 	}
 }
 

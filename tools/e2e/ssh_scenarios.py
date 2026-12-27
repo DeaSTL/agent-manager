@@ -338,6 +338,7 @@ def lifecycle(sandbox, remote, agent_id):
             f'archived {REMOTE_AGENT} on {CONNECTION}')
     sandbox.wait('remote-archived', lambda: str(remote.query(f"SELECT archived FROM sessions WHERE id = '{agent_id}'")),
                  lambda value: value == '[(1,)]')
+    sandbox.wait('remote-archive-stopped', lambda: remote_pane_code(sandbox, remote, agent_id), lambda code: code != '0')
     key(sandbox, 'T')
     frame(sandbox, 'archived-view', 'ARCHIVED')
     select_archived_agent(sandbox)
@@ -346,6 +347,7 @@ def lifecycle(sandbox, remote, agent_id):
             f'restored {REMOTE_AGENT} on {CONNECTION}')
     sandbox.wait('remote-restored', lambda: str(remote.query(f"SELECT archived FROM sessions WHERE id = '{agent_id}'")),
                  lambda value: value == '[(0,)]')
+    sandbox.wait('remote-restore-started', lambda: remote_pane_code(sandbox, remote, agent_id), lambda code: code == '0')
     key(sandbox, 'T')
     frame(sandbox, 'active-view', f'{CONNECTION}  ssh', 'ARCHIVED')
 
