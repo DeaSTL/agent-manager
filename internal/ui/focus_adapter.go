@@ -232,7 +232,7 @@ func (m *Model) handleFocusMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		model = m
 	}
 	if msg.Action == tea.MouseActionMotion && before.hasFrame &&
-		!before.dragging && !m.focus.pane.Dragging() &&
+		!before.dragging && !m.focus.pane.Dragging() && m.hoveredLink() == m.layout.frameLink &&
 		m.focused() && len(m.surfaces) == before.surfaces &&
 		m.base == before.base && m.errBar.text == before.errText {
 		m.layout.keepFrame = true
