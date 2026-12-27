@@ -157,14 +157,17 @@ func PaintLegend(sections []Section, width int, cap Cap, title, quietTitle func(
 // paints every key whole in room rows, bare otherwise, cut past room.
 func LegendLayout(refs [][]Section, width, room int, cap Cap, title, quietTitle func(string) string, sep string) (LegendMode, int) {
 	titled := true
+	titledRows := 1
 	for _, ref := range refs {
-		if _, fits := PaintTitledLegend(ref, width, cap, title, quietTitle, sep); !fits {
+		bar, fits := PaintTitledLegend(ref, width, cap, title, quietTitle, sep)
+		if !fits {
 			titled = false
 			break
 		}
+		titledRows = max(titledRows, strings.Count(bar.Text, "\n")+1)
 	}
 	if titled {
-		return Titled, MaxRows
+		return Titled, titledRows
 	}
 	worded := 0
 	for _, ref := range refs {
@@ -183,23 +186,6 @@ func LegendLayout(refs [][]Section, width, room int, cap Cap, title, quietTitle 
 		bare = max(bare, untitledRows(ref, width, cap, Bare))
 	}
 	return Bare, min(bare, room)
-}
-
-func (s Section) hasParts() bool {
-	if s.Hint != "" || len(s.Pairs) > 0 {
-		return true
-	}
-	for _, lead := range s.Leads {
-		if lead[0] != "" {
-			return true
-		}
-	}
-	for _, alert := range s.Alerts {
-		if alert[0] != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // PaintTitledLegend renders one tier per line where the terminal allows it
@@ -221,7 +207,7 @@ func PaintTitledLegend(sections []Section, width int, cap Cap, title, quietTitle
 		}
 		maxRows := MaxRows
 		for _, next := range sections[i+1:] {
-			if next.hasParts() {
+			if len(next.Parts(cap)) > 0 {
 				maxRows--
 			}
 		}

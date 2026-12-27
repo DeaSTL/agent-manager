@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/YoanWai/agent-manager/internal/ui/presentation"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -22,18 +23,37 @@ var dangerSeqs = regexp.MustCompile(
 // and danger sequences dropped, an open background closed before the pad,
 // and the tail filled out to the column.
 func Line(line string, width int) string {
-	hasEsc := strings.IndexByte(line, 0x1b) >= 0
-	if hasEsc {
-		line = dangerSeqs.ReplaceAllString(line, "")
+	key := paintedLine{line: line, width: width}
+	if painted, kept := paintedLines.Get(key); kept {
+		return painted
 	}
-	if hasControlByte(line) {
-		line = strings.Map(func(r rune) rune {
-			if r < 0x20 && r != 0x1b && r != '\t' {
-				return -1
-			}
-			return r
-		}, line)
-	}
+	painted := paintLine(line, width)
+	paintedLines.Put(key, painted)
+	return painted
+}
+
+// paintedLines keeps the rows Line painted: a pane's rows mostly repeat from
+// one frame to the next.
+var paintedLines = presentation.LineMemo[paintedLine]{Own: paintedLine.owned}
+
+type paintedLine struct {
+	line  string
+	width int
+}
+
+func (key paintedLine) owned() paintedLine {
+	key.line = strings.Clone(key.line)
+	return key
+}
+
+func paintLine(line string, width int) string {
+	line = dangerSeqs.ReplaceAllString(line, "")
+	line = strings.Map(func(r rune) rune {
+		if r < 0x20 && r != 0x1b && r != '\t' {
+			return -1
+		}
+		return r
+	}, line)
 	w := ansi.StringWidth(line)
 	if w > width {
 		line = ansi.Truncate(line, width, "")
@@ -41,22 +61,13 @@ func Line(line string, width int) string {
 	}
 	// Reset before padding so an open background from the agent does not
 	// paint the rest of the column.
-	if hasEsc && strings.IndexByte(line, 0x1b) >= 0 {
+	if strings.ContainsRune(line, 0x1b) {
 		line += "\x1b[0m"
 	}
 	if w < width {
 		line += strings.Repeat(" ", width-w)
 	}
 	return line
-}
-
-func hasControlByte(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if b := s[i]; b < 0x20 && b != 0x1b && b != '\t' {
-			return true
-		}
-	}
-	return false
 }
 
 // ExpandTabs writes a captured row's tabs out as the spaces the pane

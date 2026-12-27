@@ -44,6 +44,18 @@ type Request struct {
 	Counted bool
 }
 
+// GuardedFork reports a guarded send the writer forks even where the
+// watcher's client carries writes.
+func (r Request) GuardedFork() bool {
+	return len(r.Args) > 0 && !tmux.GuardedOverControl
+}
+
+// Forks reports a write the writer forks whatever the watcher's client
+// carries: a paste, or a guarded send on psmux.
+func (r Request) Forks() bool {
+	return r.Kind == Paste || r.GuardedFork()
+}
+
 // Copied is the copy the effect lane keeps for itself.
 func (r Request) Copied() Request {
 	r.Args = slices.Clone(r.Args)
@@ -131,22 +143,13 @@ func (w Writer) Run(request Request) (Result, error) {
 	}
 	result := Result{InputID: current.ID}
 	if request.Submit && w.Engine != nil {
-		if pane, captureErr := w.capturePane(current.ID); captureErr == nil {
+		if pane, captureErr := w.Driver.CapturePane(current.ID); captureErr == nil {
 			if draft, ok := w.Engine.InputDraft(current.Tool, ansi.Strip(pane)); ok {
 				result.Candidate = &Candidate{ID: current.ID, Session: current, Text: draft, At: time.Now()}
 			}
 		}
 	}
 	return result, w.send(current, request)
-}
-
-func (w Writer) capturePane(id string) (string, error) {
-	if w.Watch != nil {
-		if pane, ok := w.Watch.Query("capture-pane -p -e -t " + tmux.PaneTarget(id)); ok {
-			return watch.MatchExecShape(pane), nil
-		}
-	}
-	return w.Driver.CapturePane(id)
 }
 
 // ErrUnreplayed marks a write the control client may have delivered before it
@@ -186,6 +189,10 @@ func (w Writer) send(current store.Session, request Request) error {
 		err = fmt.Errorf("%w: %w", ErrUnreplayed, err)
 	}
 	if !available {
+		// The client can be lost after the write was queued uncounted.
+		if !request.Counted && w.Watch != nil && w.Watch.CountWrite(current.ID, true) {
+			defer w.Watch.WriteLanded(current.ID)
+		}
 		if guarded {
 			err = w.Driver.SendCommand(request.Args...)
 		} else {
@@ -200,7 +207,10 @@ func (w Writer) forward(request Request, blocks int) (bool, error) {
 	if w.Watch == nil || request.Command == "" {
 		return false, nil
 	}
-	return w.Watch.ForwardBlocks(request.Command, blocks)
+	if request.GuardedFork() {
+		return false, nil
+	}
+	return w.Watch.ForwardBlocks(request.Session.ID, request.Command, blocks)
 }
 
 func (w Writer) echoed(id string, request Request, err error) {

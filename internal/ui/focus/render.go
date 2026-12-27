@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/YoanWai/agent-manager/internal/ui/presentation"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -26,6 +27,9 @@ type FrameContext struct {
 	CaretRow       int
 	CursorStyle    lipgloss.Style
 	SelectionStyle lipgloss.Style
+	// HostCursor reports that the real terminal cursor is shown at the
+	// caret, which then stays unpainted.
+	HostCursor bool
 }
 
 type FrameContent struct {
@@ -52,14 +56,15 @@ func (m *Model) PrepareFrame(ctx FrameContext) FrameContent {
 			Height: len(pane),
 			Valid:  true,
 		},
-		lines:     lines,
-		links:     frameLinks(safe, lines, ctx.Width),
-		rowOffset: rowOffset,
+		lines:      lines,
+		links:      frameLinks(safe, lines, ctx.Width),
+		rowOffset:  rowOffset,
+		hostCursor: ctx.HostCursor,
 	}
 
 	rendered := make([]string, len(pane))
-	for i := range pane {
-		rendered[i] = m.renderSafePaneRow(i, safe[i], lines[i], ctx.Width, ctx.CursorStyle, ctx.SelectionStyle)
+	for i, raw := range pane {
+		rendered[i] = m.renderPaneRow(i, raw, ctx.Width, ctx.CursorStyle, ctx.SelectionStyle)
 	}
 	return FrameContent{Rows: rendered, TopPadding: topPadding, HasPane: true}
 }
@@ -89,41 +94,41 @@ func (m Model) cursorCell() (row, col int, ok bool) {
 }
 
 func (m Model) renderPaneRow(row int, raw string, width int, cursorStyle, selectionStyle lipgloss.Style) string {
-	clean := safePaneLine(raw)
-	return m.renderSafePaneRow(row, clean, ansi.Strip(clean), width, cursorStyle, selectionStyle)
-}
-
-func (m Model) renderSafePaneRow(row int, clean, line string, width int, cursorStyle, selectionStyle lipgloss.Style) string {
+	// Only a selection needs the row measured before it is fitted.
 	if m.selection.active {
+		clean := safePaneLine(raw)
+		line := plainPaneLine(clean)
 		if start, end, ok := m.selectionSpan(row, ansi.StringWidth(line)); ok {
 			startByte, endByte := graphemeRangeAtColumns(line, start, end)
 			selected := line[startByte:endByte]
 			before := ansi.Truncate(clean, ansi.StringWidth(line[:startByte]), "")
 			after := ansi.TruncateLeft(clean, ansi.StringWidth(line[:endByte]), "")
-			return fitSafePaneLine(before+selectionStyle.Render(selected)+after, width)
+			return fitPaneLine(before+selectionStyle.Render(selected)+after, width)
 		}
 	}
-	return m.withCursor(row, clean, line, width, cursorStyle)
+	return m.withCursor(row, raw, width, cursorStyle)
 }
 
-func (m Model) withCursor(row int, clean, line string, width int, style lipgloss.Style) string {
+func (m Model) withCursor(row int, raw string, width int, style lipgloss.Style) string {
 	cursorRow, cursorCol, ok := m.cursorCell()
-	if !ok || cursorRow != row {
-		return fitSafePaneLine(clean, width)
+	if !ok || cursorRow != row || m.frame.hostCursor {
+		return fitPaneLine(raw, width)
 	}
+	clean := safePaneLine(raw)
 	lineWidth := ansi.StringWidth(clean)
 	if cursorCol >= lineWidth {
 		pad := strings.Repeat(" ", cursorCol-lineWidth)
-		return fitSafePaneLine(clean+pad+style.Render(" "), width)
+		return fitPaneLine(clean+pad+style.Render(" "), width)
 	}
+	line := ansi.Strip(clean)
 	startByte, endByte := graphemeRangeAtColumns(line, cursorCol, cursorCol+1)
 	head, tail := splitCursorLine(clean, startByte, endByte)
 	cell := line[startByte:endByte]
 	withCursor := head + style.Render(cell) + tail
 	if ansi.Strip(withCursor) != line {
-		return fitSafePaneLine(clean, width)
+		return fitPaneLine(clean, width)
 	}
-	return fitSafePaneLine(withCursor, width)
+	return fitPaneLine(withCursor, width)
 }
 
 // Keep ANSI sequences when splitting at byte offsets in the stripped text.
@@ -165,21 +170,49 @@ func splitCursorLine(line string, startByte, endByte int) (string, string) {
 	return head.String(), tail.String()
 }
 
-func fitSafePaneLine(line string, width int) string {
-	if hasStripControl(line) {
-		line = strings.Map(func(r rune) rune {
-			if r < 0x20 && r != 0x1b && r != '\t' {
-				return -1
-			}
-			return r
-		}, line)
+// A pane's rows mostly repeat from one frame to the next, and each one is
+// cleaned, stripped and fitted several times on its way into a frame, so the
+// results are kept by the row they came from.
+var (
+	safePaneLines   = presentation.LineMemo[string]{Own: strings.Clone}
+	plainPaneLines  = presentation.LineMemo[string]{Own: strings.Clone}
+	fittedPaneLines = presentation.LineMemo[fittedPaneLine]{Own: fittedPaneLine.owned}
+)
+
+type fittedPaneLine struct {
+	line  string
+	width int
+}
+
+func (key fittedPaneLine) owned() fittedPaneLine {
+	key.line = strings.Clone(key.line)
+	return key
+}
+
+func fitPaneLine(line string, width int) string {
+	key := fittedPaneLine{line: line, width: width}
+	if fitted, kept := fittedPaneLines.Get(key); kept {
+		return fitted
 	}
+	fitted := fitPaneLineFresh(line, width)
+	fittedPaneLines.Put(key, fitted)
+	return fitted
+}
+
+func fitPaneLineFresh(line string, width int) string {
+	line = safePaneLine(line)
+	line = strings.Map(func(r rune) rune {
+		if r < 0x20 && r != 0x1b && r != '\t' {
+			return -1
+		}
+		return r
+	}, line)
 	w := ansi.StringWidth(line)
 	if w > width {
 		line = ansi.Truncate(line, width, "")
 		w = ansi.StringWidth(line)
 	}
-	if strings.IndexByte(line, 0x1b) >= 0 {
+	if strings.ContainsRune(line, 0x1b) {
 		line += "\x1b[0m"
 	}
 	if w < width {
@@ -188,21 +221,28 @@ func fitSafePaneLine(line string, width int) string {
 	return line
 }
 
-func hasStripControl(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if b := s[i]; b < 0x20 && b != 0x1b && b != '\t' {
-			return true
-		}
+func safePaneLine(line string) string {
+	if safe, kept := safePaneLines.Get(line); kept {
+		return safe
 	}
-	return false
+	safe := safePaneLineFresh(line)
+	safePaneLines.Put(line, safe)
+	return safe
 }
 
-func safePaneLine(line string) string {
-	if strings.IndexByte(line, 0x1b) < 0 {
-		return line
-	}
+func safePaneLineFresh(line string) string {
 	line = strings.ReplaceAll(line, capturedCursorMarker, "")
 	return dangerousPaneSequences.ReplaceAllString(line, "")
+}
+
+// plainPaneLine is a cleaned row without its escapes.
+func plainPaneLine(safe string) string {
+	if plain, kept := plainPaneLines.Get(safe); kept {
+		return plain
+	}
+	plain := ansi.Strip(safe)
+	plainPaneLines.Put(safe, plain)
+	return plain
 }
 
 func paneExact(pane string, rows, width, caretRow int) ([]string, int) {

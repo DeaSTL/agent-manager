@@ -33,10 +33,11 @@ type Footer struct {
 	Mode        presentation.GlyphMode
 	List        []Section
 	Measurement Measurement
-	ListHeight  int
 	Width       int
-	FullLayout  bool
-	ArrowStep   bool
+	// ListHeight is lazy: resting and full-layout footers need no padding.
+	ListHeight func() int
+	FullLayout bool
+	ArrowStep  bool
 }
 
 func (f Footer) Layout() (LegendMode, int) { return f.Measurement.Mode, f.Measurement.Rows }
@@ -46,6 +47,7 @@ func (f Footer) ListLegend() Legend {
 	badge, quiet := TitleStyles()
 	if mode == Titled {
 		bar, _ := PaintTitledLegend(f.List, f.Width, LiveCap(f.Mode), badge, quiet, Separator())
+		bar.Text = presentation.PadToHeight(bar.Text, rows)
 		return bar
 	}
 	bar := PaintUntitledLegend(f.List, f.Width, LiveCap(f.Mode), mode, rows)
@@ -70,14 +72,7 @@ func (f Footer) Transient(tier Section) Legend {
 	if f.FullLayout {
 		return painted
 	}
-	targetHeight := f.ListHeight
-	if targetHeight <= 0 {
-		targetHeight = rows
-		if mode == Titled {
-			targetHeight = lipgloss.Height(f.ListLegend().Text)
-		}
-	}
-	painted.Text = presentation.PadToHeight(painted.Text, targetHeight)
+	painted.Text = presentation.PadToHeight(painted.Text, f.ListHeight())
 	return painted
 }
 
@@ -116,7 +111,7 @@ func (f Footer) Focused(focus Focus) Section {
 	}
 	savedAt := len(pairs)
 	if focus.PagesScrollback {
-		pairs = append(pairs, [2]string{"pgup/pgdn", "scroll"})
+		pairs = append(pairs, [2]string{presentation.NavigationLabel(f.Mode, "pgup/pgdn/shift+↑↓"), "scroll"})
 	}
 	if focus.Mouse {
 		pairs = append(pairs, [2]string{"click / alt+drag", "agent UI"})

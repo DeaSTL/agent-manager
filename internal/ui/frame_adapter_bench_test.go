@@ -5,83 +5,64 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/YoanWai/agent-manager/internal/execution"
-	"github.com/YoanWai/agent-manager/internal/store"
 	uifocus "github.com/YoanWai/agent-manager/internal/ui/focus"
-	uitheme "github.com/YoanWai/agent-manager/internal/ui/theme"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
 
-func benchmarkFocusModel(b *testing.B) *Model {
-	b.Helper()
-	prev := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	b.Cleanup(func() { lipgloss.SetColorProfile(prev) })
-
-	m := shotModel()
-	m.poller = &poller{runner: execution.New(execution.Dependencies{}, execution.Options{})}
-	m.layout.width, m.layout.height = 180, 50
-	var pane strings.Builder
-	for i := range 44 {
-		fmt.Fprintf(&pane, "\x1b[38;5;250mline %02d: \x1b[38;5;114mfunc handleRequest(ctx context.Context) error\x1b[0m — working on focus performance\n", i)
-	}
-	m.workspace.preview = pane.String()
-	m.push(newFocusSurface(m))
-	sess, ok := m.selected()
-	if !ok {
-		sess = store.Session{ID: "bench-1", Name: "bench", Tool: "claude"}
-		m.workspace.sessions = []store.Session{sess}
-		m.rebuildRows()
-	}
-	m.focus.pane.Enter(uifocus.EnterContext{SessionID: sess.ID})
-	m.focus.pane.ApplyPane(uifocus.PaneUpdate{
-		SessionID: sess.ID,
-		Cursor:    uifocus.Cursor{X: 12, Y: 40, Visible: true, PositionKnown: true},
-	}, sess.ID)
-	m.prepareFrame()
-	return m
-}
-
-func BenchmarkFocusPrepareFrame(b *testing.B) {
-	m := benchmarkFocusModel(b)
-	b.ResetTimer()
-	for range b.N {
-		m.prepareFrame()
-	}
-}
-
-func BenchmarkFocusBackspaceUpdate(b *testing.B) {
-	const burst = 32
-	m := benchmarkFocusModel(b)
-	key := tea.KeyMsg{Type: tea.KeyBackspace}
-	b.ResetTimer()
-	for range b.N {
-		for range burst {
-			m.Update(key)
-		}
-		b.StopTimer()
-		m.effects.Input.Active = nil
-		m.effects.Input.Pending = m.effects.Input.Pending[:0]
-		b.StartTimer()
-	}
-}
-
-func BenchmarkFocusMouseHoverUpdate(b *testing.B) {
-	m := benchmarkFocusModel(b)
-	b.ResetTimer()
-	for i := range b.N {
-		m.Update(tea.MouseMsg{X: 60 + (i % 40), Y: 10 + (i % 20), Action: tea.MouseActionMotion, Button: tea.MouseButtonNone})
-	}
-}
-
-func BenchmarkFillBackdrop(b *testing.B) {
-	m := benchmarkFocusModel(b)
-	raw := m.renderFrame()
-	bg, fg := uitheme.Current().Bg, uitheme.Current().Text
-	b.ResetTimer()
-	for range b.N {
-		_ = uitheme.FillBackdrop(raw, m.layout.width, bg, fg)
+func BenchmarkFocusedSplitFrame(b *testing.B) {
+	previous := lipgloss.ColorProfile()
+	b.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+	for _, profile := range []struct {
+		name  string
+		value termenv.Profile
+	}{{"ANSI256", termenv.ANSI256}, {"TrueColor", termenv.TrueColor}} {
+		b.Run(profile.name, func(b *testing.B) {
+			lipgloss.SetColorProfile(profile.value)
+			for _, size := range []struct{ width, height int }{{80, 41}, {130, 41}, {200, 41}, {256, 67}} {
+				width, height := size.width, size.height
+				name := fmt.Sprintf("width%d", width)
+				if height != 41 {
+					name = fmt.Sprintf("width%dheight%d", width, height)
+				}
+				b.Run(name, func(b *testing.B) {
+					for _, changing := range []bool{false, true} {
+						name := "stationary"
+						if changing {
+							name = "changing"
+						}
+						b.Run(name, func(b *testing.B) {
+							m := shotModel()
+							m.layout.width, m.layout.height = width, height
+							m.prefs.fullLayout, m.prefs.terminalBackground = false, false
+							m.push(newFocusSurface(m))
+							sess, ok := m.selected()
+							if !ok {
+								b.Fatal("benchmark must have a selected session")
+							}
+							m.focus.pane.Enter(uifocus.EnterContext{SessionID: sess.ID})
+							setFocusPaneID(m, sess.ID)
+							sample := strings.Repeat("an agent output line with a complete reply\n", 35)
+							m.workspace.preview = sample
+							first := preparedView(m)
+							if !strings.Contains(first, "an agent output") {
+								b.Fatal("focused preview fixture is empty")
+							}
+							if !m.focused() || m.fullFocus() {
+								b.Fatal("benchmark must paint focused split")
+							}
+							b.ReportAllocs()
+							b.ResetTimer()
+							for i := 0; i < b.N; i++ {
+								if changing {
+									m.workspace.preview = fmt.Sprintf("frame %d\n%s", i, sample)
+								}
+								_ = preparedView(m)
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }

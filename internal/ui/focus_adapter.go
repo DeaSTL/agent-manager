@@ -120,10 +120,7 @@ func (m *Model) forwardExtendedKey(msg uifocus.ExtendedKeyMsg) tea.Cmd {
 		return nil
 	}
 	m.takeForeground()
-	before := m.focusFrameSnapshot()
-	cmd := m.focus.pane.ExtendedKeyPress(focusHost{m}, msg)
-	m.keepFrameAfterFocusForward(before)
-	return cmd
+	return m.focus.pane.ExtendedKeyPress(focusHost{m}, msg)
 }
 
 // focusSelected enters focus mode: keys go to the selected session's pane
@@ -451,7 +448,11 @@ func (m *Model) enterFocus(sess store.Session) tea.Cmd {
 
 // applyFocusEffect enters focus once the dead-pane probe has run.
 func (m *Model) applyFocusEffect(request focusruntime.ProbeRequest, err error) tea.Cmd {
-	return focusruntime.ApplyProbe(focusProbeHost{m}, request, err)
+	before := m.errBar
+	cmd := focusruntime.ApplyProbe(focusProbeHost{m}, request, err)
+	selected, ok := m.selected()
+	m.answerForward(request.SessionID, m.focused() && ok && selected.ID == request.SessionID, before)
+	return cmd
 }
 
 // applyDetachEffect opens what a session asked for before it detached.
@@ -472,12 +473,10 @@ func (m *Model) applyAckEffect(err error) {
 	m.requestRefresh()
 }
 
-// dispatchInput queues one write to a focused session's pane, coalescing
-// compatible pending key writes so held keys drain in batches.
+// dispatchInput queues one write to a focused session's pane.
 func (m *Model) dispatchInput(request focusruntime.Request) {
 	request = request.Copied()
-	if !m.effects.Quitting && len(m.effects.Input.Pending) > 0 {
-		last := len(m.effects.Input.Pending) - 1
+	if last := len(m.effects.Input.Pending) - 1; last >= 0 && !m.effects.Quitting {
 		if prev, ok := m.effects.Input.Pending[last].Request.(focusruntime.InputRequest); ok {
 			if merged, ok := prev.Value.Merge(request); ok {
 				m.effects.Input.Pending = m.effects.Input.Pending[:last]
@@ -487,7 +486,7 @@ func (m *Model) dispatchInput(request focusruntime.Request) {
 		}
 	}
 	if request.Kind != focusruntime.Prompt && !request.Counted {
-		request.Counted = m.focus.runtime.CountWrite(request.Session.ID)
+		request.Counted = m.focus.runtime.CountWrite(request)
 	}
 	m.enqueueEffect(focusruntime.InputRequest{Value: request}, 0, false)
 }
@@ -508,7 +507,7 @@ func newFocusWatch(driver *tmux.Driver, send func(tea.Msg)) *focuswatch.Watcher 
 // captured pane owns the whole terminal body and the list waits behind it.
 func (m *Model) viewFullFocusFrame() string {
 	footer := m.footer()
-	bodyHeight := m.listBodyHeightFor(footer)
+	bodyHeight := m.listBodyHeightForFooter(footer.Text)
 	// This frame paints no rail, so a click lands on no row: the list frame's
 	// hits would otherwise select a row nobody pointed at.
 	m.layout.displayedRail = uirail.Frame{}

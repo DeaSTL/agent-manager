@@ -28,7 +28,10 @@ func (m *Model) View() string {
 	if m.layout.frame == "" {
 		return "loading..."
 	}
-	return m.layout.frame
+	if m.focus.imeCursor == nil {
+		return m.layout.frame
+	}
+	return m.focus.imeCursor.Stamp() + m.layout.frame
 }
 
 func (m *Model) prepareFrame() {
@@ -47,7 +50,7 @@ func (m *Model) renderFrame() string {
 	if m.layout.width == 0 {
 		return m.syncCursorAnchor("loading...")
 	}
-	if m.startup.Booting {
+	if m.startup.Booting || m.env.colorStartup.active {
 		var lines []string
 		for _, line := range uistartup.Ring(m.glyphs(), m.layout.width, m.layout.height, "loading", m.startup.LoadPhase, uitheme.Current()) {
 			lines = append(lines, uitheme.Paint(line, m.layout.width, uitheme.BackdropHex()))
@@ -304,15 +307,15 @@ func (m *Model) footer() legend {
 	footer := m.footerOf()
 	switch {
 	case m.rail.Reordering():
-		return footer.Transient(legendOf(m.rail.ReorderLegend(m.prefs.glyphMode)))
+		return m.transientFooter(legendOf(m.rail.ReorderLegend(m.prefs.glyphMode)))
 	case m.quick() != nil:
 		return m.quickFooter(m.quick())
 	}
 	if s, ok := surfaceOf[*uigeometry.Surface](m); ok {
-		return footer.Transient(legendSection{Title: "Resize", Pairs: s.FooterFor(presentation.NavigationLabel(m.prefs.glyphMode, "←→"), strings.TrimPrefix(m.resizeGlyph()+" / release", " / "))})
+		return m.transientFooter(legendSection{Title: "Resize", Pairs: s.FooterFor(presentation.NavigationLabel(m.prefs.glyphMode, "←→"), strings.TrimPrefix(m.resizeGlyph()+" / release", " / "))})
 	}
 	if s, ok := surfaceOf[*uidialogs.RenameSurface](m); ok {
-		return footer.Transient(legendSection{Title: "Rename", Pairs: s.Footer()})
+		return m.transientFooter(legendSection{Title: "Rename", Pairs: s.Footer()})
 	}
 	if m.focused() {
 		return footer.Transient(footer.Focused(m.focusFooter()))
@@ -320,77 +323,18 @@ func (m *Model) footer() legend {
 	return footer.ListLegend()
 }
 
-type footerMeasureCache struct {
-	valid           bool
-	width           int
-	room            int
-	glyphMode       presentation.GlyphMode
-	fullLayout      bool
-	arrowStep       bool
-	arrowAttach     bool
-	mouseDisabled   bool
-	enterFocuses    bool
-	hideEmptyGroups bool
-	listKeys        keybind.Table
-	measured        uiframe.Measurement
-}
-
-func (m *Model) measureFooter() uiframe.Measurement {
-	room := max(uiframe.MaxRows, (m.layout.height-m.listChromeRows()-1)/2)
-	cache := &m.layout.footerMeasure
-	if cache.valid &&
-		cache.width == m.layout.width &&
-		cache.room == room &&
-		cache.glyphMode == m.prefs.glyphMode &&
-		cache.fullLayout == m.prefs.fullLayout &&
-		cache.arrowStep == m.prefs.arrowStep &&
-		cache.arrowAttach == m.prefs.arrowAttach &&
-		cache.mouseDisabled == m.prefs.mouseDisabled &&
-		cache.enterFocuses == m.enterFocuses() &&
-		cache.hideEmptyGroups == m.rail.HideEmptyGroups() &&
-		cache.listKeys.Equal(m.services.listKeys) {
-		return cache.measured
-	}
-	measured := m.layout.footer.Measure(m.legendReference(), m.layout.width, room, m.prefs.glyphMode)
-	*cache = footerMeasureCache{
-		valid:           true,
-		width:           m.layout.width,
-		room:            room,
-		glyphMode:       m.prefs.glyphMode,
-		fullLayout:      m.prefs.fullLayout,
-		arrowStep:       m.prefs.arrowStep,
-		arrowAttach:     m.prefs.arrowAttach,
-		mouseDisabled:   m.prefs.mouseDisabled,
-		enterFocuses:    m.enterFocuses(),
-		hideEmptyGroups: m.rail.HideEmptyGroups(),
-		listKeys:        m.services.listKeys,
-		measured:        measured,
-	}
-	return measured
-}
-
 // footerOf is the footer's height rule, over the base screen's tiers.
 func (m *Model) footerOf() uiframe.Footer {
-	list := m.listTiers()
-	measured := m.measureFooter()
 	footer := uiframe.Footer{
 		Mode:        m.prefs.glyphMode,
-		List:        list,
-		Measurement: measured,
+		List:        m.listTiers(),
+		Measurement: m.layout.footer.Measure(m.legendReference(), m.layout.width, max(uiframe.MaxRows, (m.layout.height-m.listChromeRows()-1)/2), m.prefs.glyphMode),
 		Width:       m.layout.width,
 		FullLayout:  m.prefs.fullLayout,
 		ArrowStep:   m.prefs.arrowStep,
 	}
-	if !m.prefs.fullLayout {
-		footer.ListHeight = m.layout.footer.ListHeight(list, m.layout.width, measured.Mode, measured.Rows, m.prefs.glyphMode, func() int {
-			return lipgloss.Height(footer.ListLegend().Text)
-		})
-	}
+	footer.ListHeight = func() int { return m.layout.footer.ListHeight(footer) }
 	return footer
-}
-
-func (m *Model) listBodyHeightFor(footer legend) int {
-	return m.geometryLayout().BodyHeightFor(lipgloss.Height(footer.Text))
 }
 
 // listTiers is the base screen's tiers: the cursor's row, then the keys that
@@ -441,7 +385,7 @@ func (m *Model) transientFooter(section legendSection) legend {
 func (m *Model) listGlyph(actions ...string) string {
 	joined := ""
 	for _, action := range actions {
-		glyph := m.services.listKeys.Binding(action).Text("/", m.prefs.glyphMode.Effective() == presentation.GlyphModeAdvanced)
+		glyph := m.services.listKeys.Binding(action).Text("/", m.prefs.glyphMode.Effective() != presentation.GlyphModeBasic)
 		if glyph == "" {
 			continue
 		}
@@ -500,7 +444,7 @@ func (m *Model) viewListFrame() string {
 	}
 	leftWidth, rightWidth := m.splitWidths()
 	footer := m.footer()
-	bodyHeight := m.listBodyHeightFor(footer)
+	bodyHeight := m.listBodyHeightForFooter(footer.Text)
 	contentWidth := rightWidth - 1
 
 	frame := []string{}
@@ -546,7 +490,7 @@ func (m *Model) fullRows() bool { return m.prefs.fullLayout && !m.focused() }
 
 func (m *Model) viewFullListFrame() string {
 	footer := m.footer()
-	bodyHeight := m.listBodyHeightFor(footer)
+	bodyHeight := m.listBodyHeightForFooter(footer.Text)
 	railWidth := m.layout.width - 1
 
 	frame := []string{}
